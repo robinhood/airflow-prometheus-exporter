@@ -13,6 +13,7 @@ from airflow.utils.state import State
 from flask import Response
 from flask_admin import BaseView, expose
 from sqlalchemy import and_, func
+from typing import List
 
 CANARY_DAG = 'canary_dag'
 
@@ -29,6 +30,27 @@ def session_scope(session):
 ######################
 # DAG Related Metrics
 ######################
+
+
+def get_last_dagrun_info():
+    '''get last_dagrun info
+    :return last_dagrun_info
+    '''
+    with session_scope(Session) as session:
+        last_dagrun_query = session.query(
+            DagRun.dag_id, DagRun.state,
+            func.row_number().over(partition_by=DagRun.dag_id, order_by=DagRun.execution_date.desc()).label('row_number')
+        ).subquery()
+
+        return session.query(
+                last_dagrun_query.c.dag_id, last_dagrun_query.c.state, last_dagrun_query.c.row_number,
+                DagModel.owners
+            ).filter(
+                last_dagrun_query.c.row_number == 1
+            ).join(
+                DagModel, DagModel.dag_id == last_dagrun_query.c.dag_id
+            ).all()
+
 
 def get_dag_state_info():
     """Number of DAG Runs with particular state."""
@@ -385,6 +407,21 @@ class MetricsCollector(object):
                 )
 
         yield d_state
+
+        # Last DagRun Metrics
+        dag_last_status_metric = GaugeMetricFamily(
+            'airflow_dag_last_status',
+            'Shows the status of last dagrun',
+            labels=['dag_id', 'owner', 'status']
+        )
+
+        for dag in get_last_dagrun_info():
+            dag_last_status_metric.add_metric(
+                [dag.dag_id, dag.owners, dag.state],
+                1
+            )
+
+        yield dag_last_status_metric
 
         dag_duration = GaugeMetricFamily(
             'airflow_dag_run_duration',
