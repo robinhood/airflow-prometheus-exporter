@@ -49,7 +49,7 @@ Number of times a particular task has failed.
 
 value of configurable parameter in xcom table
 
-xcom fields is deserialized as a dictionary and if key is found for a paticular task-id, the value is reported as a guage
+xcom fields is deserialized as a dictionary and if key is found for a particular task-id, the value is reported as a guage
 
 Add task / key combinations in config.yaml:
 
