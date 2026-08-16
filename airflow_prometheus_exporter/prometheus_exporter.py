@@ -1,6 +1,5 @@
 """Prometheus exporter for Airflow."""
 import json
-import pickle
 from contextlib import contextmanager
 
 from airflow.configuration import conf
@@ -18,6 +17,7 @@ from sqlalchemy import and_, func
 from airflow_prometheus_exporter.xcom_config import load_xcom_config
 
 CANARY_DAG = "canary_dag"
+MAX_XCOM_ROWS = 1000
 
 
 @contextmanager
@@ -183,8 +183,8 @@ def get_task_failure_counts():
         )
 
 
-def get_xcom_params(task_id):
-    """XCom parameters for matching task_id's for the latest run of a DAG."""
+def get_xcom_params(task_id, xcom_key):
+    """Return bounded XCom values for the latest run of each matching DAG."""
     with session_scope(Session) as session:
         max_execution_dt_query = (
             session.query(
@@ -195,44 +195,51 @@ def get_xcom_params(task_id):
             .subquery()
         )
 
-        query = session.query(XCom.dag_id, XCom.task_id, XCom.value).join(
-            max_execution_dt_query,
-            and_(
-                (XCom.dag_id == max_execution_dt_query.c.dag_id),
-                (
-                    XCom.execution_date
-                    == max_execution_dt_query.c.max_execution_dt
+        query = (
+            session.query(XCom.dag_id, XCom.task_id, XCom.value)
+            .join(
+                max_execution_dt_query,
+                and_(
+                    (XCom.dag_id == max_execution_dt_query.c.dag_id),
+                    (
+                        XCom.execution_date
+                        == max_execution_dt_query.c.max_execution_dt
+                    ),
                 ),
-            ),
+            )
+            .filter(XCom.key == xcom_key)
         )
-        if task_id == "all":
-            return query.all()
-        else:
-            return query.filter(XCom.task_id == task_id).all()
+        if task_id != "all":
+            query = query.filter(XCom.task_id == task_id)
+        return query.limit(MAX_XCOM_ROWS).all()
 
 
 def extract_xcom_parameter(value):
-    """Deserializes value stored in xcom table."""
-    enable_pickling = conf.getboolean("core", "enable_xcom_pickling")
-    if enable_pickling:
-        value = pickle.loads(value)
-        try:
-            value = json.loads(value)
-            return value
-        except Exception:
-            return {}
-    else:
-        try:
-            return json.loads(value.decode("UTF-8"))
-        except ValueError:
-            log = LoggingMixin().log
-            log.error(
-                "Could not deserialize the XCOM value from JSON. "
-                "If you are using pickles instead of JSON "
-                "for XCOM, then you need to enable pickle "
-                "support for XCOM in your airflow config."
-            )
-            return {}
+    """Deserialize a JSON XCom value without executing serialized code."""
+    log = LoggingMixin().log
+    if conf.getboolean("core", "enable_xcom_pickling"):
+        log.warning(
+            "XCom pickling is configured but unsupported by this exporter."
+        )
+
+    try:
+        if isinstance(value, bytes):
+            value = value.decode("UTF-8")
+        value = json.loads(value)
+    except (UnicodeDecodeError, TypeError, ValueError) as exc:
+        log.warning(
+            "Could not deserialize the XCom value as JSON.",
+            extra={"error_type": type(exc).__name__},
+        )
+        return {}
+
+    if not isinstance(value, dict):
+        log.warning(
+            "Rejected an XCom value with an unexpected JSON type.",
+            extra={"value_type": type(value).__name__},
+        )
+        return {}
+    return value
 
 
 def get_task_duration_info():
@@ -444,7 +451,7 @@ class MetricsCollector(object):
 
         xcom_config = load_xcom_config()
         for tasks in xcom_config.get("xcom_params", []):
-            for param in get_xcom_params(tasks["task_id"]):
+            for param in get_xcom_params(tasks["task_id"], tasks["key"]):
                 xcom_value = extract_xcom_parameter(param.value)
 
                 if tasks["key"] in xcom_value:
