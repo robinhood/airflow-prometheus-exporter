@@ -180,6 +180,7 @@ def get_task_failure_counts():
                 DagModel.is_paused == False,
             )
             .group_by(TaskFail.dag_id, TaskFail.task_id,)
+            .all()
         )
 
 
