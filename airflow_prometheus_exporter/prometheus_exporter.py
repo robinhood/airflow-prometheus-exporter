@@ -318,8 +318,8 @@ def get_task_scheduler_delay():
         return (
             session.query(
                 task_status_query.c.queue,
-                TaskInstance.execution_date,
-                TaskInstance.queued_dttm,
+                # Use the longest wait among tasks tied for latest start.
+                func.min(TaskInstance.queued_dttm).label("queued_dttm"),
                 task_status_query.c.max_start.label("start_date"),
             )
             .join(
@@ -332,7 +332,9 @@ def get_task_scheduler_delay():
             .filter(
                 TaskInstance.dag_id
                 == CANARY_DAG,  # Redundant, for performance.
+                TaskInstance.queued_dttm.isnot(None),
             )
+            .group_by(task_status_query.c.queue, task_status_query.c.max_start)
             .all()
         )
 
